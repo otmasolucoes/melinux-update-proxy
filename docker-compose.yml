@@ -1,0 +1,11 @@
+services:
+  melinux-update-proxy:
+    build: .
+    container_name: melinux-update-proxy
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:${PORT:-8090}:8090"
+    volumes:
+      - ./data:/app/data

@@ -1,0 +1,13 @@
+.env
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+.venv/
+venv/
+frontend/node_modules/
+frontend/dist/
+site/
+.idea/
+.DS_Store

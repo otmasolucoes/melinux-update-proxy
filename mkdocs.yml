@@ -1,0 +1,84 @@
+site_name: Melinux Update Proxy
+site_description: Espelho/proxy centralizado e seguro para distribuição de releases privadas do ecossistema Melinux ERP com controle por CNPJ.
+site_author: Otma Soluções
+site_url: https://otmasolucoes.github.io/melinux-update-proxy/
+repo_name: otmasolucoes/melinux-update-proxy
+repo_url: https://github.com/otmasolucoes/melinux-update-proxy
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  language: pt-BR
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.instant
+    - navigation.tracking
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: Alternar para tema claro
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Alternar para tema escuro
+  icon:
+    repo: fontawesome/brands/github
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+
+plugins:
+  - search:
+      lang: pt
+
+nav:
+  - Início: index.md
+  - Arquitetura: arquitetura.md
+  - Guia de Deploy (VPS): instalacao-vps.md
+  - Instalação nos Clientes: instalacao-clientes.md
+  - Referência da API: api.md
+  - Segurança: seguranca.md
+  - Desenvolvimento & Testes: desenvolvimento.md
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/otmasolucoes/melinux-update-proxy
+  generator: false
+
+copyright: Copyright &copy; Otma Soluções — Ecossistema Melinux ERP

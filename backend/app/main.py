@@ -279,10 +279,17 @@ async def bootstrap_client(
             ativo=settings.AUTO_APPROVE_NEW_CLIENTS,
         )
     else:
-        # Evita exposicao da api_key para terceiros que conhecam apenas o CNPJ
+        if not client["ativo"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Empresa cadastrada mas pendente de liberacao ou bloqueada no painel da Otma.",
+            )
+        # Permite entrega automatica 1x quando o admin acabou de liberar (ou pre-cadastrou) e o cliente nunca acessou.
+        # Apos o primeiro bootstrap concluido (last_seen_at preenchido), exige X-Otma-Key para evitar vazamento da chave.
         supplied_key = extract_bearer_or_key(authorization, x_otma_key)
         key_matches = bool(supplied_key) and hmac.compare_digest(supplied_key, client["api_key"])
-        if not key_matches and not settings.ALLOW_BOOTSTRAP_REISSUE:
+        first_claim_allowed = not (client.get("last_seen_at") or "").strip()
+        if not key_matches and not settings.ALLOW_BOOTSTRAP_REISSUE and not first_claim_allowed:
             raise HTTPException(
                 status_code=409,
                 detail=(

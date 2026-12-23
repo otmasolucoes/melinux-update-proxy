@@ -31,7 +31,7 @@ from .db import (
     set_client_status,
     upsert_client,
 )
-from .github_proxy import clear_release_cache, ensure_asset_cached, fetch_latest_release, prune_asset_cache
+from .github_proxy import clear_release_cache, ensure_asset_cached, fetch_latest_release, fetch_repo_content, prune_asset_cache
 from .receita import lookup_cnpj_receita
 
 logger = logging.getLogger("melinux_update_proxy")
@@ -355,6 +355,18 @@ async def proxy_download_asset(
     bin_path, filename = await ensure_asset_cached(repo, asset_id)
     record_access(client["cnpj"], repo, "download_asset", asset=filename, ip=_client_ip(request))
     return FileResponse(path=bin_path, filename=filename, media_type="application/octet-stream")
+
+
+@app.get("/api/v1/repos/{repo}/contents/{file_path:path}")
+async def proxy_repo_contents(
+    repo: str,
+    file_path: str,
+    request: Request,
+    client: dict[str, Any] = Depends(require_active_client),
+):
+    content, ctype = await fetch_repo_content(repo, file_path)
+    record_access(client["cnpj"], repo, "download_content", asset=file_path, ip=_client_ip(request))
+    return Response(content=content, media_type=ctype)
 
 
 # ── Painel Admin API ─────────────────────────────────────────────────────────

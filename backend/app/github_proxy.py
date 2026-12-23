@@ -168,3 +168,21 @@ async def ensure_asset_cached(repo: str, asset_id: int) -> tuple[Path, str]:
 
     prune_asset_cache()
     return bin_file, filename
+
+
+async def fetch_repo_content(repo: str, file_path: str) -> tuple[bytes, str]:
+    """Espelho de GET /repos/{org}/{repo}/contents/{path} (raw) para manifest.json e tabelas .tar.gz."""
+    repo_clean = validate_repo(repo)
+    clean_path = (file_path or "").lstrip("/")
+    if not clean_path or ".." in clean_path.split("/"):
+        raise HTTPException(status_code=400, detail="Caminho de arquivo invalido.")
+
+    url = f"https://api.github.com/repos/{settings.GITHUB_ORG}/{repo_clean}/contents/{clean_path}"
+    async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
+        resp = await client.get(url, headers=_github_headers("application/vnd.github.raw+json"))
+        if resp.status_code == 404:
+            raise HTTPException(status_code=404, detail=f"Arquivo '{clean_path}' nao encontrado em {repo_clean}")
+        if resp.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"GitHub retornou HTTP {resp.status_code} para {clean_path}")
+        ctype = resp.headers.get("content-type", "application/octet-stream")
+        return resp.content, ctype

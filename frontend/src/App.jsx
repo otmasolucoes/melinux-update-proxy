@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 
+const APP_BASE = window.location.pathname.replace(/\/index\.html$/, "").replace(/\/+$/, "");
+
 function fmtCnpj(v = "") {
   const d = v.replace(/\D/g, "").slice(0, 14);
   if (d.length !== 14) return v;
@@ -7,7 +9,8 @@ function fmtCnpj(v = "") {
 }
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
+  const url = path.startsWith("/") ? `${APP_BASE}${path}` : path;
+  const res = await fetch(url, {
     credentials: "include",
     headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
     ...opts
@@ -254,7 +257,7 @@ export default function App() {
     );
   }
 
-  const installCmd = `curl -fsSL ${window.location.origin}/install.sh | sudo bash`;
+  const installCmd = `curl -fsSL ${window.location.origin}${APP_BASE}/install.sh | sudo bash`;
   const activeCount = clients.filter((c) => c.ativo).length;
   const blockedCount = clients.length - activeCount;
 

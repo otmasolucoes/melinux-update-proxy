@@ -9,7 +9,7 @@ O processo de 1ª instalação nos servidores Linux dos clientes é reduzido a *
 Execute no servidor Linux do cliente:
 
 ```bash
-curl -fsSL https://updates.otmasolucoes.com.br/install.sh | sudo bash
+curl -fsSL https://updates.seudominio.com.br/install.sh | sudo bash
 ```
 
 ### O que o script faz automaticamente
@@ -30,7 +30,7 @@ curl -fsSL https://updates.otmasolucoes.com.br/install.sh | sudo bash
 Você pode passar o CNPJ (e o diretório de destino, se desejar) via variáveis de ambiente:
 
 ```bash
-curl -fsSL https://updates.otmasolucoes.com.br/install.sh \
+curl -fsSL https://updates.seudominio.com.br/install.sh \
   | sudo MELINUX_CNPJ=11222333000181 MELINUX_DEST_DIR=/home/util/melinux bash
 ```
 
@@ -44,7 +44,7 @@ Por segurança (`ALLOW_BOOTSTRAP_REISSUE=false`), o endpoint `/api/v1/bootstrap`
 - **Em um servidor novo do mesmo cliente:** copie a chave do cliente no painel administrativo e execute:
 
 ```bash
-curl -fsSL https://updates.otmasolucoes.com.br/install.sh \
+curl -fsSL https://updates.seudominio.com.br/install.sh \
   | sudo MELINUX_CNPJ=11222333000181 MELINUX_OTMA_KEY=otma_sua_chave_aqui bash
 ```
 

@@ -10,7 +10,7 @@ A API está dividida em três grupos: **Públicos / Bootstrap**, **Espelho GitHu
 Retorna o status do serviço, versão e repositórios liberados.
 
 ```bash
-curl -s https://updates.otmasolucoes.com.br/health
+curl -s https://updates.seudominio.com.br/health
 ```
 
 ```json
@@ -29,7 +29,7 @@ Retorna o script de instalação (`text/x-shellscript`) já configurado com a `P
 Registra um novo CNPJ (consultando a Receita) ou valida um cliente existente (quando enviada a `X-Otma-Key` correspondente) e retorna a última release de `melinux` e `melinux-print`.
 
 ```bash
-curl -X POST https://updates.otmasolucoes.com.br/api/v1/bootstrap \
+curl -X POST https://updates.seudominio.com.br/api/v1/bootstrap \
   -H "Content-Type: application/json" \
   -d '{"cnpj": "11.222.333/0001-81", "include_print": true}'
 ```
@@ -51,7 +51,7 @@ Exigem autenticação via `Authorization: Bearer <api_key>` ou `X-Otma-Key: <api
 Retorna o JSON no mesmo formato da GitHub Releases API, com `url` e `browser_download_url` reescritos para a VPS.
 
 ```bash
-curl -s https://updates.otmasolucoes.com.br/api/v1/repos/melinux/releases/latest \
+curl -s https://updates.seudominio.com.br/api/v1/repos/melinux/releases/latest \
   -H "Authorization: Bearer otma_xxxxxxxx"
 ```
 
@@ -59,7 +59,7 @@ curl -s https://updates.otmasolucoes.com.br/api/v1/repos/melinux/releases/latest
 Faz o download do binário a partir do cache local da VPS (baixando do GitHub privado na 1ª requisição).
 
 ```bash
-curl -L -O https://updates.otmasolucoes.com.br/api/v1/repos/melinux/assets/9001 \
+curl -L -O https://updates.seudominio.com.br/api/v1/repos/melinux/assets/9001 \
   -H "Authorization: Bearer otma_xxxxxxxx"
 ```
 

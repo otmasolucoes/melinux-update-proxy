@@ -80,7 +80,7 @@ Interface responsiva em **React + Tailwind CSS** servida pelo próprio container
 
 3. **Aponte seu proxy reverso HTTPS** (Caddy, Nginx ou Traefik) para `http://127.0.0.1:8090`:
    ```caddyfile
-   updates.otmasolucoes.com.br {
+   updates.seudominio.com.br {
        reverse_proxy 127.0.0.1:8090
    }
    ```
@@ -95,7 +95,7 @@ Interface responsiva em **React + Tailwind CSS** servida pelo próprio container
 ## 1ª Instalação no Servidor Linux do Cliente
 
 ```bash
-curl -fsSL https://updates.otmasolucoes.com.br/install.sh | sudo bash
+curl -fsSL https://updates.seudominio.com.br/install.sh | sudo bash
 ```
 
 O instalador:
@@ -106,7 +106,7 @@ O instalador:
 
 > Para reinstalar em um servidor novo de um cliente já cadastrado, informe a chave exibida no painel:
 > ```bash
-> curl -fsSL https://updates.otmasolucoes.com.br/install.sh \
+> curl -fsSL https://updates.seudominio.com.br/install.sh \
 >   | sudo MELINUX_CNPJ=11222333000181 MELINUX_OTMA_KEY=otma_... bash
 > ```
 

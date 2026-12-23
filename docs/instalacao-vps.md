@@ -7,7 +7,7 @@ Este guia descreve como colocar o **Melinux Update Proxy** em produção na VPS 
 ## Pré-requisitos
 
 - VPS Linux com **Docker** e **Docker Compose v2**.
-- Um domínio/subdomínio apontando para a VPS (ex.: `updates.otmasolucoes.com.br`).
+- Um domínio/subdomínio apontando para a VPS (ex.: `updates.seudominio.com.br`).
 - Um **Fine-Grained Personal Access Token** do GitHub com permissão mínima:
   - **Repository access:** `otmasolucoes/melinux`, `otmasolucoes/melinux-print`, `otmasolucoes/melinux-updates`
   - **Permissions:** `Contents: Read-only`
@@ -72,7 +72,7 @@ O `docker-compose.yml` expõe a porta exclusivamente em `127.0.0.1:${PORT:-8090}
 === "Caddy (Automático)"
 
     ```caddyfile
-    updates.otmasolucoes.com.br {
+    updates.seudominio.com.br {
         reverse_proxy 127.0.0.1:8090
     }
     ```
@@ -82,10 +82,10 @@ O `docker-compose.yml` expõe a porta exclusivamente em `127.0.0.1:${PORT:-8090}
     ```nginx
     server {
         listen 443 ssl http2;
-        server_name updates.otmasolucoes.com.br;
+        server_name updates.seudominio.com.br;
 
-        ssl_certificate /etc/letsencrypt/live/updates.otmasolucoes.com.br/fullchain.pem;
-        ssl_certificate_key /etc/letsencrypt/live/updates.otmasolucoes.com.br/privkey.pem;
+        ssl_certificate /etc/letsencrypt/live/updates.seudominio.com.br/fullchain.pem;
+        ssl_certificate_key /etc/letsencrypt/live/updates.seudominio.com.br/privkey.pem;
 
         client_max_body_size 500M;
 

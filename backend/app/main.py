@@ -182,7 +182,7 @@ with open(tok_path, "w", encoding="utf-8") as f:
     f.write(api_key + "\\n")
 os.chmod(tok_path, 0o600)
 
-headers = {{"Authorization": f"Bearer {{api_key}}", "X-Otma-Cnpj": cnpj}}
+headers = {{"Authorization": f"Bearer {{api_key}}", "X-Otma-Cnpj": cnpj, "User-Agent": "melinux-installer/1.1"}}
 
 
 def download_stream(url: str, dest: str) -> None:

@@ -117,7 +117,7 @@ class ToggleStatusRequest(BaseModel):
 
 
 class TelemetryEventRequest(BaseModel):
-    event_type: Literal["crash", "error", "repeated_error", "warning", "info"] = "error"
+    event_type: Literal["crash", "error", "repeated_error", "user_report", "warning", "info"] = "error"
     severity: Literal["crash", "error", "warning", "info"] = "error"
     proc_name: str = Field(default="", max_length=100)
     proc_line: int = Field(default=0, ge=0, le=999999)

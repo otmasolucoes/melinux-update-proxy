@@ -706,8 +706,8 @@ export default function App() {
                   {filteredIncidents.map((inc) => (
                     <tr key={inc.id} className="hover:bg-slate-800/40">
                       <td className="px-4 py-2.5">
-                        <span className={`px-2 py-0.5 rounded-full border ${inc.severity === "crash" ? "bg-rose-950 text-rose-300 border-rose-800" : "bg-amber-950 text-amber-300 border-amber-800"}`}>
-                          {inc.severity === "crash" ? "Crash" : "Erro"}
+                        <span className={`px-2 py-0.5 rounded-full border ${inc.event_type === "user_report" ? "bg-indigo-950 text-indigo-300 border-indigo-800" : inc.severity === "crash" ? "bg-rose-950 text-rose-300 border-rose-800" : "bg-amber-950 text-amber-300 border-amber-800"}`}>
+                          {inc.event_type === "user_report" ? "Relato" : inc.severity === "crash" ? "Crash" : "Erro"}
                         </span>
                       </td>
                       <td className="px-4 py-2.5 max-w-md">

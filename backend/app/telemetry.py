@@ -312,13 +312,23 @@ def format_issue_title(
         prefix = f":boom: crash({mod})"
     elif event_type == "repeated_error":
         prefix = f":repeat: bug({mod})"
+    elif event_type == "user_report":
+        if mod == "sugestao":
+            prefix = ":bulb: feat(sugestao)"
+        elif mod == "tui":
+            prefix = ":lipstick: report(tui)"
+        else:
+            prefix = f":speech_balloon: report({mod})"
     else:
         prefix = f":bug: fix({mod})"
 
     summary = _summarize_message_for_title(message, max_len=72)
     proc = (proc_name or "").strip()
     line_num = int(proc_line or 0)
-    loc = f" em {proc}({line_num})" if proc else ""
+    if event_type == "user_report" and (not proc or proc.upper().startswith("TELREPORTAR")):
+        loc = ""
+    else:
+        loc = f" em {proc}({line_num})" if proc else ""
     return f"{prefix}: {summary}{loc}"
 
 
@@ -336,11 +346,14 @@ def format_issue_body(incident: dict[str, Any], event: dict[str, Any], client: d
         loc += f" — `{incident['proc_file']}`"
 
     ev_type = incident.get("event_type") or "error"
-    tipo_label = (
-        "Crash de execução (`ErrorBlock`)"
-        if ev_type == "crash"
-        else ("Erro recorrente (3+ vezes em 5 min)" if ev_type == "repeated_error" else "Erro técnico/fiscal")
-    )
+    if ev_type == "crash":
+        tipo_label = "Crash de execução (`ErrorBlock`)"
+    elif ev_type == "repeated_error":
+        tipo_label = "Erro recorrente (3+ vezes em 5 min)"
+    elif ev_type == "user_report":
+        tipo_label = f"Relato enviado pelo usuário `{event.get('usuario') or '-'}` (via PuTTY)"
+    else:
+        tipo_label = "Erro técnico/fiscal"
     ocorr = incident.get("occurrences", 1)
     cli_cnt = incident.get("clients_count", 1)
     resumo = (
@@ -352,12 +365,13 @@ def format_issue_body(incident: dict[str, Any], event: dict[str, Any], client: d
     )
 
     msg_fmt = _format_multiline_message(event.get("message") or incident.get("message") or "(sem mensagem)")
+    msg_heading = "### Relato do usuário" if ev_type == "user_report" else "### Mensagem reportada"
 
     lines = [
         f"<!-- melinux-fingerprint: {incident['fingerprint']} -->",
         f"> {resumo}",
         "",
-        "### Mensagem reportada",
+        msg_heading,
         "```text",
         _fence_safe(msg_fmt),
         "```",
@@ -450,12 +464,22 @@ def format_comment_body(
 
 
 def _build_labels(incident: dict[str, Any], version: str) -> list[str]:
-    labels = ["auto-report"]
-    if incident.get("severity") == "crash":
-        labels.append("crash")
-    else:
-        labels.append("bug")
+    ev_type = incident.get("event_type") or "error"
     mod = incident.get("module")
+    if ev_type == "user_report":
+        labels = ["user-report"]
+        if mod == "sugestao":
+            labels.append("enhancement")
+        elif mod == "tui":
+            labels.append("ui/tui")
+        else:
+            labels.append("bug")
+    else:
+        labels = ["auto-report"]
+        if incident.get("severity") == "crash":
+            labels.append("crash")
+        else:
+            labels.append("bug")
     if mod:
         labels.append(f"mod:{mod}")
     if version and re.match(r"^\d+\.\d+(\.\d+)?$", version.strip()):
@@ -632,7 +656,10 @@ async def ingest_telemetry_event(
     stack = [sanitize_text(str(s))[:160] for s in raw_stack[:30]]
 
     fingerprint = compute_fingerprint(event_type, subsystem, proc_name, proc_line, message)
-    module = infer_module(proc_file, proc_name, message)
+    if event_type == "user_report" and subsystem.lower() in ("tui", "sugestao", "erro"):
+        module = "tui" if subsystem.lower() == "tui" else ("sugestao" if subsystem.lower() == "sugestao" else infer_module(proc_file, proc_name, message))
+    else:
+        module = infer_module(proc_file, proc_name, message)
 
     event_clean = {
         "melinux_version": version,
@@ -712,7 +739,7 @@ async def ingest_telemetry_event(
         action = "stored_only"
         issue_num = incident.get("github_issue_number")
         issue_url = incident.get("github_issue_url")
-        if severity in ("crash", "error"):
+        if severity in ("crash", "error") or event_type == "user_report":
             action, issue_num, issue_url = await _process_github_sync(
                 incident,
                 event_clean,

@@ -403,3 +403,54 @@ def test_semantic_issue_title_and_markdown_body():
     assert "<details><summary>Call Stack (pilha de execução)</summary>" in body
 
 
+def test_user_report_flow_and_labels(tmp_path, monkeypatch):
+    key1, _ = setup_env(tmp_path, monkeypatch)
+    gh = {"created": [], "comments": [], "reopened": [], "issues": {}}
+    _install_github_mock(monkeypatch, gh)
+    client = TestClient(main.app)
+
+    r1 = client.post(
+        "/api/v1/telemetry/events",
+        json=_make_payload(
+            event_type="user_report",
+            severity="info",
+            subsystem="tui",
+            proc_name="MENUPRINC",
+            proc_line=120,
+            message="Borda superior da tela esta cortada no PuTTY",
+            screen_rle={"rows": 1, "cols": 10, "lines": [[[31, "TELA TESTE"]]]},
+        ),
+        headers={"X-Otma-Key": key1},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["action"] == "created"
+    assert d1["github_issue_number"] == 101
+    created = gh["created"][0]
+    assert created["title"].startswith(":lipstick: report(tui): ")
+    assert "user-report" in created["labels"]
+    assert "ui/tui" in created["labels"]
+    assert "auto-report" not in created["labels"]
+    assert "### Relato do usuário" in created["body"]
+
+    # Sugestao -> :bulb: feat(sugestao) + label enhancement
+    r2 = client.post(
+        "/api/v1/telemetry/events",
+        json=_make_payload(
+            event_type="user_report",
+            severity="info",
+            subsystem="sugestao",
+            proc_name="TELREPORTARPROBLEMA",
+            proc_line=0,
+            message="Adicionar filtro por vendedor no relatorio de vendas",
+        ),
+        headers={"X-Otma-Key": key1},
+    )
+    assert r2.status_code == 200
+    c2 = gh["created"][1]
+    assert c2["title"].startswith(":bulb: feat(sugestao): ")
+    assert "TELREPORTARPROBLEMA" not in c2["title"]
+    assert "enhancement" in c2["labels"]
+    assert "user-report" in c2["labels"]
+
+

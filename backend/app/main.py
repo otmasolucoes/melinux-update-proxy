@@ -7,7 +7,8 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from typing import Literal
 
 from .auth import (
     COOKIE_NAME,
@@ -22,17 +23,23 @@ from .db import (
     clean_cnpj,
     delete_client,
     get_client_by_cnpj,
+    get_incident_by_id,
+    get_incident_stats,
     init_db,
     is_valid_cnpj,
     list_clients,
+    list_incident_events,
+    list_incidents,
     list_logs,
     record_access,
     rotate_client_key,
     set_client_status,
+    update_incident_status,
     upsert_client,
 )
 from .github_proxy import clear_release_cache, ensure_asset_cached, fetch_latest_release, fetch_repo_content, prune_asset_cache
 from .receita import lookup_cnpj_receita
+from .telemetry import ingest_telemetry_event, sync_incident_to_github
 
 logger = logging.getLogger("melinux_update_proxy")
 
@@ -48,7 +55,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Melinux Update Proxy", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="Melinux Update Proxy", version="1.2.0", lifespan=lifespan)
 
 
 def _client_ip(request: Request) -> str:
@@ -106,6 +113,33 @@ class ToggleStatusRequest(BaseModel):
     ativo: bool
 
 
+class TelemetryEventRequest(BaseModel):
+    event_type: Literal["crash", "error", "repeated_error", "warning", "info"] = "error"
+    severity: Literal["crash", "error", "warning", "info"] = "error"
+    proc_name: str = Field(default="", max_length=100)
+    proc_line: int = Field(default=0, ge=0, le=999999)
+    proc_file: str = Field(default="", max_length=120)
+    subsystem: str = Field(default="", max_length=60)
+    subcode: int = Field(default=0, ge=-999999, le=999999)
+    operation: str = Field(default="", max_length=200)
+    message: str = Field(default="", max_length=2000)
+    melinux_version: str = Field(default="", max_length=40)
+    melinux_build: str = Field(default="", max_length=60)
+    filial: str = Field(default="", max_length=20)
+    usuario: str = Field(default="", max_length=60)
+    ambiente: str = Field(default="", max_length=20)
+    hostname: str = Field(default="", max_length=120)
+    alias_ativo: str = Field(default="", max_length=40)
+    screen: str = Field(default="", max_length=8192)
+    breadcrumbs: list[Any] = Field(default_factory=list, max_length=30)
+    stack: list[str] = Field(default_factory=list, max_length=40)
+
+
+class UpdateIncidentRequest(BaseModel):
+    status: str
+    fixed_in_version: str = ""
+
+
 # ── Health & Bootstrap 1-Comando ─────────────────────────────────────────────
 
 @app.get("/health")
@@ -114,6 +148,8 @@ def health():
         "ok": True,
         "version": app.version,
         "github_configured": bool(settings.GITHUB_TOKEN),
+        "github_issues_configured": bool(settings.github_issues_token),
+        "telemetry_enabled": settings.TELEMETRY_ENABLED,
         "allowed_repos": sorted(settings.ALLOWED_REPOS),
     }
 
@@ -376,6 +412,25 @@ async def proxy_repo_contents(
     return Response(content=content, media_type=ctype)
 
 
+# ── Telemetria Proativa & GitHub Issues ──────────────────────────────────────
+
+@app.post("/api/v1/telemetry/events")
+async def receive_telemetry_event(
+    body: TelemetryEventRequest,
+    request: Request,
+    client: dict[str, Any] = Depends(require_active_client),
+):
+    if not settings.TELEMETRY_ENABLED:
+        return {"ok": True, "action": "disabled"}
+    check_rate_limit(
+        "telemetry",
+        client["cnpj"],
+        settings.TELEMETRY_RATE_LIMIT_MAX,
+        settings.TELEMETRY_RATE_LIMIT_WINDOW_SEC,
+    )
+    return await ingest_telemetry_event(client, body.model_dump(), ip=_client_ip(request))
+
+
 # ── Painel Admin API ─────────────────────────────────────────────────────────
 
 @app.post("/api/admin/login")
@@ -410,7 +465,13 @@ def admin_logout(response: Response):
 
 @app.get("/api/admin/me")
 def admin_me(user: str = Depends(require_admin)):
-    return {"ok": True, "username": user, "github_configured": bool(settings.GITHUB_TOKEN)}
+    return {
+        "ok": True,
+        "username": user,
+        "github_configured": bool(settings.GITHUB_TOKEN),
+        "github_issues_configured": bool(settings.github_issues_token),
+        "telemetry_enabled": settings.TELEMETRY_ENABLED,
+    }
 
 
 @app.get("/api/admin/clients")
@@ -507,6 +568,49 @@ async def admin_releases(request: Request, force: bool = False, _user: str = Dep
 def admin_prune_cache(_user: str = Depends(require_admin)):
     removed = prune_asset_cache()
     return {"ok": True, "removed": removed}
+
+
+@app.get("/api/admin/incidents")
+def admin_list_incidents(
+    status: str = "all",
+    severity: str = "all",
+    limit: int = 100,
+    _user: str = Depends(require_admin),
+):
+    return {
+        "ok": True,
+        "incidents": list_incidents(status=status, severity=severity, limit=limit),
+        "stats": get_incident_stats(),
+    }
+
+
+@app.get("/api/admin/incidents/{incident_id}")
+def admin_get_incident(incident_id: int, _user: str = Depends(require_admin)):
+    inc = get_incident_by_id(incident_id)
+    if not inc:
+        raise HTTPException(status_code=404, detail="Incidente nao encontrado.")
+    return {"ok": True, "incident": inc, "events": list_incident_events(incident_id, limit=25)}
+
+
+@app.patch("/api/admin/incidents/{incident_id}")
+def admin_update_incident(incident_id: int, body: UpdateIncidentRequest, _user: str = Depends(require_admin)):
+    st = body.status.strip().lower()
+    if st not in ("open", "closed", "ignored"):
+        raise HTTPException(status_code=400, detail="Status invalido. Use open, closed ou ignored.")
+    updated = update_incident_status(incident_id, st, fixed_in_version=body.fixed_in_version.strip())
+    if not updated:
+        raise HTTPException(status_code=404, detail="Incidente nao encontrado.")
+    return {"ok": True, "incident": updated}
+
+
+@app.post("/api/admin/incidents/{incident_id}/github-issue")
+async def admin_sync_incident_issue(incident_id: int, _user: str = Depends(require_admin)):
+    try:
+        return await sync_incident_to_github(incident_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 # ── Frontend SPA React (build estatico em /app/static) ───────────────────────

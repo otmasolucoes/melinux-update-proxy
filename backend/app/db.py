@@ -1,3 +1,4 @@
+import json
 import re
 import secrets
 import sqlite3
@@ -38,14 +39,15 @@ def get_conn(db_path: Path | None = None) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=10.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=10000")
+    conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
 
 def init_db(db_path: Path | None = None) -> None:
     conn = get_conn(db_path)
     try:
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS clients (
@@ -77,6 +79,64 @@ def init_db(db_path: Path | None = None) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_logs_created ON download_logs(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_logs_cnpj ON download_logs(cnpj);
+
+            CREATE TABLE IF NOT EXISTS incidents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fingerprint TEXT NOT NULL UNIQUE,
+                event_type TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                module TEXT DEFAULT 'core',
+                proc_name TEXT DEFAULT '',
+                proc_line INTEGER DEFAULT 0,
+                proc_file TEXT DEFAULT '',
+                subsystem TEXT DEFAULT '',
+                subcode INTEGER DEFAULT 0,
+                title TEXT NOT NULL,
+                message TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'open',
+                first_version TEXT DEFAULT '',
+                last_version TEXT DEFAULT '',
+                fixed_in_version TEXT DEFAULT '',
+                occurrences INTEGER NOT NULL DEFAULT 1,
+                clients_count INTEGER NOT NULL DEFAULT 1,
+                last_cnpj TEXT DEFAULT '',
+                last_screen TEXT DEFAULT '',
+                last_breadcrumbs TEXT DEFAULT '[]',
+                last_stack TEXT DEFAULT '[]',
+                github_issue_number INTEGER,
+                github_issue_url TEXT DEFAULT '',
+                github_state TEXT DEFAULT '',
+                last_github_comment_at TEXT DEFAULT '',
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS incident_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                incident_id INTEGER NOT NULL,
+                cnpj TEXT NOT NULL,
+                melinux_version TEXT DEFAULT '',
+                melinux_build TEXT DEFAULT '',
+                filial TEXT DEFAULT '',
+                usuario TEXT DEFAULT '',
+                ambiente TEXT DEFAULT '',
+                hostname TEXT DEFAULT '',
+                alias_ativo TEXT DEFAULT '',
+                operation TEXT DEFAULT '',
+                message TEXT DEFAULT '',
+                screen TEXT DEFAULT '',
+                breadcrumbs TEXT DEFAULT '[]',
+                stack TEXT DEFAULT '[]',
+                ip TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (incident_id) REFERENCES incidents(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_incidents_last_seen ON incidents(last_seen_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
+            CREATE INDEX IF NOT EXISTS idx_incident_events_inc ON incident_events(incident_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_incident_events_cnpj ON incident_events(cnpj);
+            CREATE INDEX IF NOT EXISTS idx_incident_events_inc_cnpj ON incident_events(incident_id, cnpj);
             """
         )
         conn.commit()
@@ -244,5 +304,350 @@ def list_logs(limit: int = 100, db_path: Path | None = None) -> list[dict[str, A
             (max(1, min(limit, 500)),),
         ).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def _decode_incident_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    d = dict(row)
+    for col in ("last_breadcrumbs", "last_stack", "breadcrumbs", "stack"):
+        if col in d and isinstance(d[col], str):
+            try:
+                d[col] = json.loads(d[col] or "[]")
+            except Exception:
+                d[col] = []
+    return d
+
+
+def get_incident_by_fingerprint(fingerprint: str, db_path: Path | None = None) -> dict[str, Any] | None:
+    conn = get_conn(db_path)
+    try:
+        row = conn.execute("SELECT * FROM incidents WHERE fingerprint = ?", (fingerprint,)).fetchone()
+        return _decode_incident_row(row)
+    finally:
+        conn.close()
+
+
+def get_incident_by_id(incident_id: int, db_path: Path | None = None) -> dict[str, Any] | None:
+    conn = get_conn(db_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT i.*, c.razao_social AS last_razao_social, c.nome_fantasia AS last_nome_fantasia
+            FROM incidents i
+            LEFT JOIN clients c ON c.cnpj = i.last_cnpj
+            WHERE i.id = ?
+            """,
+            (incident_id,),
+        ).fetchone()
+        return _decode_incident_row(row)
+    finally:
+        conn.close()
+
+
+def create_incident(
+    fingerprint: str,
+    event_type: str,
+    severity: str,
+    module: str,
+    proc_name: str,
+    proc_line: int,
+    proc_file: str,
+    subsystem: str,
+    subcode: int,
+    title: str,
+    message: str,
+    version: str,
+    cnpj: str,
+    screen: str,
+    breadcrumbs: list[Any],
+    stack: list[str],
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    now = utcnow_iso()
+    conn = get_conn(db_path)
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO incidents (
+                fingerprint, event_type, severity, module, proc_name, proc_line, proc_file,
+                subsystem, subcode, title, message, status, first_version, last_version,
+                occurrences, clients_count, last_cnpj, last_screen, last_breadcrumbs,
+                last_stack, first_seen_at, last_seen_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                fingerprint,
+                event_type,
+                severity,
+                module,
+                proc_name,
+                proc_line,
+                proc_file,
+                subsystem,
+                subcode,
+                title,
+                message,
+                version,
+                version,
+                clean_cnpj(cnpj),
+                screen,
+                json.dumps(breadcrumbs, ensure_ascii=False),
+                json.dumps(stack, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM incidents WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return _decode_incident_row(row)  # type: ignore[return-value]
+    finally:
+        conn.close()
+
+
+def update_incident_occurrence(
+    incident_id: int,
+    version: str,
+    message: str,
+    screen: str,
+    breadcrumbs: list[Any],
+    stack: list[str],
+    is_new_client: bool,
+    cnpj: str = "",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    now = utcnow_iso()
+    conn = get_conn(db_path)
+    try:
+        conn.execute(
+            """
+            UPDATE incidents
+            SET occurrences = occurrences + 1,
+                clients_count = clients_count + ?,
+                last_version = COALESCE(NULLIF(?, ''), last_version),
+                message = COALESCE(NULLIF(?, ''), message),
+                last_cnpj = COALESCE(NULLIF(?, ''), last_cnpj),
+                last_screen = CASE WHEN ? != '' THEN ? ELSE last_screen END,
+                last_breadcrumbs = ?,
+                last_stack = ?,
+                last_seen_at = ?
+            WHERE id = ?
+            """,
+            (
+                1 if is_new_client else 0,
+                version,
+                message,
+                clean_cnpj(cnpj) if cnpj else "",
+                screen,
+                screen,
+                json.dumps(breadcrumbs, ensure_ascii=False),
+                json.dumps(stack, ensure_ascii=False),
+                now,
+                incident_id,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
+        return _decode_incident_row(row)  # type: ignore[return-value]
+    finally:
+        conn.close()
+
+
+def update_incident_github(
+    incident_id: int,
+    issue_number: int,
+    issue_url: str,
+    github_state: str = "open",
+    commented_at: str = "",
+    db_path: Path | None = None,
+) -> None:
+    conn = get_conn(db_path)
+    try:
+        if commented_at:
+            conn.execute(
+                """
+                UPDATE incidents
+                SET github_issue_number = ?, github_issue_url = ?, github_state = ?, last_github_comment_at = ?
+                WHERE id = ?
+                """,
+                (issue_number, issue_url, github_state, commented_at, incident_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE incidents
+                SET github_issue_number = ?, github_issue_url = ?, github_state = ?
+                WHERE id = ?
+                """,
+                (issue_number, issue_url, github_state, incident_id),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def update_incident_status(
+    incident_id: int,
+    status: str,
+    fixed_in_version: str = "",
+    clear_fixed: bool = False,
+    db_path: Path | None = None,
+) -> dict[str, Any] | None:
+    conn = get_conn(db_path)
+    try:
+        if clear_fixed:
+            conn.execute(
+                "UPDATE incidents SET status = ?, fixed_in_version = '' WHERE id = ?",
+                (status, incident_id),
+            )
+        elif fixed_in_version:
+            conn.execute(
+                "UPDATE incidents SET status = ?, fixed_in_version = ? WHERE id = ?",
+                (status, fixed_in_version, incident_id),
+            )
+        else:
+            conn.execute("UPDATE incidents SET status = ? WHERE id = ?", (status, incident_id))
+        conn.commit()
+        row = conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
+        return _decode_incident_row(row)
+    finally:
+        conn.close()
+
+
+def record_incident_event(
+    incident_id: int,
+    cnpj: str,
+    event: dict[str, Any],
+    db_path: Path | None = None,
+) -> None:
+    now = utcnow_iso()
+    cnpj_clean = clean_cnpj(cnpj)
+    conn = get_conn(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO incident_events (
+                incident_id, cnpj, melinux_version, melinux_build, filial, usuario,
+                ambiente, hostname, alias_ativo, operation, message, screen,
+                breadcrumbs, stack, ip, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                incident_id,
+                cnpj_clean,
+                event.get("melinux_version", ""),
+                event.get("melinux_build", ""),
+                event.get("filial", ""),
+                event.get("usuario", ""),
+                event.get("ambiente", ""),
+                event.get("hostname", ""),
+                event.get("alias_ativo", ""),
+                event.get("operation", ""),
+                event.get("message", ""),
+                event.get("screen", ""),
+                json.dumps(event.get("breadcrumbs") or [], ensure_ascii=False),
+                json.dumps(event.get("stack") or [], ensure_ascii=False),
+                event.get("ip", ""),
+                now,
+            ),
+        )
+        ver = (event.get("melinux_version") or "").strip()
+        if ver:
+            conn.execute(
+                "UPDATE clients SET last_seen_at = ?, last_version = ? WHERE cnpj = ?",
+                (now, f"melinux:v{ver.lstrip('v')}", cnpj_clean),
+            )
+        else:
+            conn.execute("UPDATE clients SET last_seen_at = ? WHERE cnpj = ?", (now, cnpj_clean))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_incidents(
+    status: str = "",
+    severity: str = "",
+    limit: int = 100,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    conn = get_conn(db_path)
+    try:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status and status != "all":
+            clauses.append("i.status = ?")
+            params.append(status)
+        if severity and severity != "all":
+            clauses.append("i.severity = ?")
+            params.append(severity)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(limit, 500)))
+        rows = conn.execute(
+            f"""
+            SELECT i.*, c.razao_social AS last_razao_social, c.nome_fantasia AS last_nome_fantasia
+            FROM incidents i
+            LEFT JOIN clients c ON c.cnpj = i.last_cnpj
+            {where}
+            ORDER BY i.last_seen_at DESC
+            LIMIT ?
+            """,
+            tuple(params),
+        ).fetchall()
+        return [_decode_incident_row(r) for r in rows]  # type: ignore[misc]
+    finally:
+        conn.close()
+
+
+def has_client_in_incident(incident_id: int, cnpj: str, db_path: Path | None = None) -> bool:
+    conn = get_conn(db_path)
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM incident_events WHERE incident_id = ? AND cnpj = ? LIMIT 1",
+            (incident_id, clean_cnpj(cnpj)),
+        ).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
+def list_incident_events(incident_id: int, limit: int = 20, db_path: Path | None = None) -> list[dict[str, Any]]:
+    conn = get_conn(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT e.*, c.razao_social, c.nome_fantasia, c.municipio, c.uf
+            FROM incident_events e
+            LEFT JOIN clients c ON c.cnpj = e.cnpj
+            WHERE e.incident_id = ?
+            ORDER BY e.id DESC
+            LIMIT ?
+            """,
+            (incident_id, max(1, min(limit, 200))),
+        ).fetchall()
+        return [_decode_incident_row(r) for r in rows]  # type: ignore[misc]
+    finally:
+        conn.close()
+
+
+def get_incident_stats(db_path: Path | None = None) -> dict[str, int]:
+    conn = get_conn(db_path)
+    try:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_count,
+                SUM(CASE WHEN status = 'open' AND severity = 'crash' THEN 1 ELSE 0 END) AS open_crashes,
+                SUM(CASE WHEN status = 'closed' THEN 1 ELSE 0 END) AS closed_count,
+                SUM(CASE WHEN status = 'ignored' THEN 1 ELSE 0 END) AS ignored_count,
+                COALESCE(SUM(occurrences), 0) AS total_occurrences
+            FROM incidents
+            """
+        ).fetchone()
+        if not row:
+            return {"total": 0, "open_count": 0, "open_crashes": 0, "closed_count": 0, "ignored_count": 0, "total_occurrences": 0}
+        return {k: int(row[k] or 0) for k in ("total", "open_count", "open_crashes", "closed_count", "ignored_count", "total_occurrences")}
     finally:
         conn.close()

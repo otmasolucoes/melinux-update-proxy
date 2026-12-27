@@ -178,7 +178,7 @@ def test_telemetry_lifecycle_create_dedup_comment_reopen(tmp_path, monkeypatch):
     assert "crash" in gh["created"][0]["labels"]
     assert "mod:nfe" in gh["created"][0]["labels"]
     assert "v8.1.1" in gh["created"][0]["labels"]
-    assert "Tela 80×25" in gh["created"][0]["body"]
+    assert "Tela no momento do incidente" in gh["created"][0]["body"]
 
     # 4. Repeticao do mesmo cliente dentro do cooldown -> deduped (zero spam)
     r2 = client.post("/api/v1/telemetry/events", json=_make_payload(), headers={"X-Otma-Key": key1})
@@ -356,4 +356,50 @@ def test_putty_screen_sanitize_render_and_endpoints(tmp_path, monkeypatch):
     assert r_sens.status_code == 200
     assert client.get(f"/api/v1/telemetry/screenshots/{tok}.png").status_code == 404
     assert client.get(f"/api/admin/incidents/{inc_id}/screenshot.png").status_code == 404
+
+
+def test_semantic_issue_title_and_markdown_body():
+    # Titulo semantico para erro fiscal em CAIXA ALTA -> humanizado preservando siglas
+    t_err = telemetry.format_issue_title(
+        "error",
+        "NFE_ENVIA",
+        412,
+        "REJEICAO SEFAZ 539 NO XML DA NF-E | DUPLICIDADE DE CHAVE",
+        module="fiscal",
+    )
+    assert t_err.startswith(":bug: fix(fiscal): ")
+    assert "SEFAZ" in t_err and "XML" in t_err and "NF-e" in t_err
+    assert "em NFE_ENVIA(412)" in t_err
+    assert "REJEICAO" not in t_err  # nao grita em caixa alta
+
+    # Titulo semantico para crash e repeated_error
+    t_crash = telemetry.format_issue_title("crash", "GRAVAR", 88, "BASE/1081 Argument error: +", module="vendas")
+    assert t_crash.startswith(":boom: crash(vendas): ")
+    assert "em GRAVAR(88)" in t_crash
+
+    t_rep = telemetry.format_issue_title("repeated_error", "CAIXA", 12, "------ MOTIVO ------ | Saldo negativo no SPED", module="financeiro")
+    assert t_rep.startswith(":repeat: bug(financeiro): ")
+    assert "MOTIVO" not in t_rep
+    assert "SPED" in t_rep
+
+    # Markdown body com resumo claro, mensagem quebrada em linhas e Call Stack em <details>
+    inc = {
+        "fingerprint": "abcdef0123456789",
+        "severity": "error",
+        "event_type": "error",
+        "module": "fiscal",
+        "proc_name": "NFE_ENVIA",
+        "proc_line": 412,
+        "proc_file": "nfe.prg",
+        "occurrences": 3,
+        "clients_count": 2,
+        "message": "Linha 1 | Linha 2 | Linha 3",
+    }
+    ev = _make_payload(message="Linha 1 | Linha 2 | Linha 3", stack=["NFE_ENVIA(412)", "MAIN(10)"])
+    cli = {"cnpj": "33865985000177", "razao_social": "EMPRESA TESTE LTDA", "municipio": "VIANA", "uf": "ES"}
+    body = telemetry.format_issue_body(inc, ev, cli)
+    assert "> **Erro técnico/fiscal** no módulo `fiscal`" in body
+    assert "### Mensagem reportada\n```text\nLinha 1\nLinha 2\nLinha 3\n```" in body
+    assert "<details><summary>Call Stack (pilha de execução)</summary>" in body
+
 

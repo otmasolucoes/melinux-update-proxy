@@ -190,13 +190,136 @@ def _iso_age_seconds(iso_ts: str | None) -> float:
         return 1e9
 
 
-def format_issue_title(event_type: str, proc_name: str, proc_line: int, message: str) -> str:
-    tag = "CRASH" if event_type == "crash" else ("REPETIDO" if event_type == "repeated_error" else "ERRO")
-    loc = f"{proc_name or 'UNKNOWN'}({int(proc_line or 0)})"
-    msg = re.sub(r"\s+", " ", sanitize_text(message)).strip()
-    if len(msg) > 85:
-        msg = msg[:82] + "..."
-    return f"[AUTO][{tag}] {loc}: {msg}"
+_KNOWN_ACRONYMS: dict[str, str] = {
+    "nfe": "NF-e",
+    "nf-e": "NF-e",
+    "nfce": "NFC-e",
+    "nfc-e": "NFC-e",
+    "nfse": "NFS-e",
+    "nfs-e": "NFS-e",
+    "cte": "CT-e",
+    "ct-e": "CT-e",
+    "mdfe": "MDF-e",
+    "mdf-e": "MDF-e",
+    "dce": "DC-e",
+    "dc-e": "DC-e",
+    "sped": "SPED",
+    "efd": "EFD",
+    "sefaz": "SEFAZ",
+    "sefin": "SEFIN",
+    "xml": "XML",
+    "xsd": "XSD",
+    "pfx": "PFX",
+    "cnpj": "CNPJ",
+    "cpf": "CPF",
+    "pix": "PIX",
+    "cnab": "CNAB",
+    "dbf": "DBF",
+    "cdx": "CDX",
+    "fpt": "FPT",
+    "ncm": "NCM",
+    "cfop": "CFOP",
+    "cst": "CST",
+    "ibs": "IBS",
+    "cbs": "CBS",
+    "http": "HTTP",
+    "https": "HTTPS",
+    "ssl": "SSL",
+    "tls": "TLS",
+    "api": "API",
+    "pdf": "PDF",
+    "sql": "SQL",
+    "url": "URL",
+    "ssh": "SSH",
+    "putty": "PuTTY",
+    "icms": "ICMS",
+    "ipi": "IPI",
+    "pis": "PIS",
+    "cofins": "COFINS",
+    "danfe": "DANFE",
+    "danfce": "DANFC-e",
+    "danfse": "DANFSe",
+    "dacte": "DACTE",
+    "openssl": "OpenSSL",
+    "melinux": "Melinux",
+}
+
+
+def _humanize_caps(text: str) -> str:
+    """Converte texto majoritariamente em CAIXA ALTA para Sentence case preservando siglas."""
+    letters = [c for c in text if c.isalpha()]
+    if not letters:
+        return text
+    upper_ratio = sum(1 for c in letters if c.isupper()) / len(letters)
+    if upper_ratio < 0.65:
+        return text
+
+    lowered = text.lower()
+    # Capitaliza primeira letra util
+    out_chars = list(lowered)
+    for idx, ch in enumerate(out_chars):
+        if ch.isalpha():
+            out_chars[idx] = ch.upper()
+            break
+    result = "".join(out_chars)
+
+    def _repl_acronym(m: re.Match[str]) -> str:
+        key = m.group(0).lower()
+        return _KNOWN_ACRONYMS.get(key, m.group(0))
+
+    return re.sub(r"\b[a-zA-Z0-9-]+\b", _repl_acronym, result)
+
+
+def _summarize_message_for_title(message: str, max_len: int = 72) -> str:
+    clean = sanitize_text(message or "")
+    parts = [re.sub(r"\s+", " ", p).strip() for p in clean.split("|")]
+    chosen = ""
+    for part in parts:
+        # Remove separadores decorativos tipo "------ MOTIVO ------"
+        stripped = re.sub(r"[-=*_]{3,}", " ", part).strip(" :;-")
+        if not stripped:
+            continue
+        if stripped.upper() in ("MOTIVO", "ATENCAO", "ERRO", "AVISO"):
+            continue
+        chosen = stripped
+        break
+    if not chosen:
+        chosen = re.sub(r"\s+", " ", clean).strip() or "Ocorrência sem descrição"
+    chosen = _humanize_caps(chosen)
+    if len(chosen) > max_len:
+        cut = chosen[: max_len - 3].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        chosen = (cut if len(cut) >= max_len // 2 else chosen[: max_len - 3].rstrip()) + "..."
+    return chosen
+
+
+def _format_multiline_message(message: str) -> str:
+    clean = sanitize_text(message or "(sem mensagem)")
+    if " | " in clean:
+        lines = [p.strip() for p in clean.split(" | ") if p.strip()]
+        return "\n".join(lines) if lines else clean
+    return clean
+
+
+def format_issue_title(
+    event_type: str,
+    proc_name: str,
+    proc_line: int,
+    message: str,
+    module: str = "sistema",
+) -> str:
+    mod = re.sub(r"[^a-z0-9_-]", "", (module or "sistema").lower()) or "sistema"
+    if event_type == "crash":
+        prefix = f":boom: crash({mod})"
+    elif event_type == "repeated_error":
+        prefix = f":repeat: bug({mod})"
+    else:
+        prefix = f":bug: fix({mod})"
+
+    summary = _summarize_message_for_title(message, max_len=72)
+    proc = (proc_name or "").strip()
+    line_num = int(proc_line or 0)
+    loc = f" em {proc}({line_num})" if proc else ""
+    return f"{prefix}: {summary}{loc}"
 
 
 def format_issue_body(incident: dict[str, Any], event: dict[str, Any], client: dict[str, Any]) -> str:
@@ -206,57 +329,60 @@ def format_issue_body(incident: dict[str, Any], event: dict[str, Any], client: d
     ver = event.get("melinux_version") or "-"
     build = event.get("melinux_build") or "-"
     amb = "Produção" if event.get("ambiente") == "1" else ("Homologação" if event.get("ambiente") == "2" else (event.get("ambiente") or "-"))
-    loc = f"`{incident.get('proc_name') or '?'}({incident.get('proc_line') or 0})`"
+    proc_name = incident.get("proc_name") or "?"
+    proc_line = incident.get("proc_line") or 0
+    loc = f"`{proc_name}({proc_line})`"
     if incident.get("proc_file"):
         loc += f" — `{incident['proc_file']}`"
 
+    ev_type = incident.get("event_type") or "error"
+    tipo_label = (
+        "Crash de execução (`ErrorBlock`)"
+        if ev_type == "crash"
+        else ("Erro recorrente (3+ vezes em 5 min)" if ev_type == "repeated_error" else "Erro técnico/fiscal")
+    )
+    ocorr = incident.get("occurrences", 1)
+    cli_cnt = incident.get("clients_count", 1)
+    resumo = (
+        f"**{tipo_label}** no módulo `{incident['module']}` em {loc} "
+        f"(versão `v{ver}`, ambiente **{amb}**). "
+        f"Reportado por **{empresa}** (`{cnpj}`)"
+        f"{f' — {cidade}' if cidade else ''}; "
+        f"acumulado: **{ocorr}** ocorrência(s) em **{cli_cnt}** cliente(s)."
+    )
+
+    msg_fmt = _format_multiline_message(event.get("message") or incident.get("message") or "(sem mensagem)")
+
     lines = [
         f"<!-- melinux-fingerprint: {incident['fingerprint']} -->",
-        "### Relatório Automático de Incidente (Melinux ERP)",
+        f"> {resumo}",
+        "",
+        "### Mensagem reportada",
+        "```text",
+        _fence_safe(msg_fmt),
+        "```",
+        "",
+        "### Contexto técnico",
         "",
         "| Campo | Valor |",
         "| :--- | :--- |",
-        f"| **Fingerprint** | `{incident['fingerprint']}` |",
-        f"| **Severidade** | `{incident['severity']}` (`{incident['event_type']}`) |",
-        f"| **Módulo** | `{incident['module']}` |",
         f"| **Localização** | {loc} |",
-        f"| **Cliente** | {empresa} (`{cnpj}`) {f'— {cidade}' if cidade else ''} |",
+        f"| **Módulo / Tipo** | `{incident['module']}` / `{incident['severity']}` (`{ev_type}`) |",
+        f"| **Cliente** | {empresa} (`{cnpj}`){f' — {cidade}' if cidade else ''} |",
         f"| **Filial / Usuário** | `{event.get('filial') or '-'}` / `{event.get('usuario') or '-'}` |",
         f"| **Versão / Build** | `v{ver}` / `{build}` |",
         f"| **Ambiente / Host** | {amb} / `{event.get('hostname') or '-'}` |",
         f"| **Alias ativo** | `{event.get('alias_ativo') or '-'}` |",
         f"| **Subsistema / Código** | `{event.get('subsystem') or '-'} / {event.get('subcode') or 0}` |",
-        f"| **Ocorrências** | `{incident.get('occurrences', 1)}` (clientes afetados: `{incident.get('clients_count', 1)}`) |",
-        "",
-        "### Mensagem",
-        "```text",
-        _fence_safe(sanitize_text(event.get("message") or incident.get("message") or "(sem mensagem)")),
-        "```",
+        f"| **Fingerprint** | `{incident['fingerprint']}` |",
     ]
-
-    stack = event.get("stack") or []
-    if stack:
-        lines.extend(["", "### Call Stack", "```text", _fence_safe("\n".join(sanitize_text(s) for s in stack[:30])), "```"])
-
-    breadcrumbs = event.get("breadcrumbs") or []
-    if breadcrumbs:
-        lines.extend(["", "### Trilha de Navegação (Breadcrumbs)"])
-        for i, b in enumerate(breadcrumbs[-20:], 1):
-            if isinstance(b, dict):
-                ts = b.get("ts", "")
-                tp = b.get("tipo", "tela")
-                tx = sanitize_text(b.get("texto", ""))
-                og = sanitize_text(b.get("origem", ""))
-                lines.append(f"{i}. `{ts}` **[{tp}]** {tx} {f'(`{og}`)' if og else ''}".rstrip())
-            else:
-                lines.append(f"{i}. {sanitize_text(str(b))}")
 
     screen = sanitize_text(event.get("screen") or "")
     screen_token = str(incident.get("screen_token") or "").strip()
     has_rle = bool(incident.get("last_screen_rle") or event.get("screen_rle"))
     if has_rle and screen_token and settings.is_https:
         img_url = f"{settings.PUBLIC_URL}/api/v1/telemetry/screenshots/{screen_token}.png"
-        lines.extend(["", "### Tela PuTTY 80×25", f"![Tela PuTTY 80×25]({img_url})"])
+        lines.extend(["", "### Tela no momento do incidente (PuTTY 80×25)", f"![Tela PuTTY 80×25]({img_url})"])
         if screen.strip():
             lines.extend([
                 "",
@@ -268,7 +394,32 @@ def format_issue_body(incident: dict[str, Any], event: dict[str, Any], client: d
                 "</details>",
             ])
     elif screen.strip():
-        lines.extend(["", "### Tela 80×25 no Momento do Erro", "```text", _fence_safe(screen), "```"])
+        lines.extend(["", "### Tela no momento do incidente (80×25)", "```text", _fence_safe(screen), "```"])
+
+    breadcrumbs = event.get("breadcrumbs") or []
+    if breadcrumbs:
+        lines.extend(["", "### Trilha de navegação (últimas telas)"])
+        for i, b in enumerate(breadcrumbs[-20:], 1):
+            if isinstance(b, dict):
+                ts = b.get("ts", "")
+                tp = b.get("tipo", "tela")
+                tx = sanitize_text(b.get("texto", ""))
+                og = sanitize_text(b.get("origem", ""))
+                lines.append(f"{i}. `{ts}` **[{tp}]** {tx} {f'(`{og}`)' if og else ''}".rstrip())
+            else:
+                lines.append(f"{i}. {sanitize_text(str(b))}")
+
+    stack = event.get("stack") or []
+    if stack:
+        lines.extend([
+            "",
+            "<details><summary>Call Stack (pilha de execução)</summary>",
+            "",
+            "```text",
+            _fence_safe("\n".join(sanitize_text(s) for s in stack[:30])),
+            "```",
+            "</details>",
+        ])
 
     return "\n".join(lines) + "\n"
 
@@ -370,6 +521,7 @@ async def _process_github_sync(
                 incident.get("proc_name", ""),
                 int(incident.get("proc_line") or 0),
                 incident.get("message", ""),
+                module=incident.get("module", "sistema"),
             )
             body = format_issue_body(incident, event, client)
             labels = _build_labels(incident, ver)
@@ -516,7 +668,7 @@ async def ingest_telemetry_event(
                 proc_file=proc_file,
                 subsystem=subsystem,
                 subcode=subcode,
-                title=format_issue_title(event_type, proc_name, proc_line, message),
+                title=format_issue_title(event_type, proc_name, proc_line, message, module=module),
                 message=message,
                 version=version,
                 cnpj=cnpj,

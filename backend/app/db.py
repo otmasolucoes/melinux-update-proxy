@@ -44,6 +44,18 @@ def get_conn(db_path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", column):
+        raise ValueError("Identificador SQL invalido.")
+    cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+
+
 def init_db(db_path: Path | None = None) -> None:
     conn = get_conn(db_path)
     try:
@@ -101,6 +113,8 @@ def init_db(db_path: Path | None = None) -> None:
                 clients_count INTEGER NOT NULL DEFAULT 1,
                 last_cnpj TEXT DEFAULT '',
                 last_screen TEXT DEFAULT '',
+                last_screen_rle TEXT DEFAULT '',
+                screen_token TEXT DEFAULT '',
                 last_breadcrumbs TEXT DEFAULT '[]',
                 last_stack TEXT DEFAULT '[]',
                 github_issue_number INTEGER,
@@ -125,6 +139,7 @@ def init_db(db_path: Path | None = None) -> None:
                 operation TEXT DEFAULT '',
                 message TEXT DEFAULT '',
                 screen TEXT DEFAULT '',
+                screen_rle TEXT DEFAULT '',
                 breadcrumbs TEXT DEFAULT '[]',
                 stack TEXT DEFAULT '[]',
                 ip TEXT DEFAULT '',
@@ -138,6 +153,13 @@ def init_db(db_path: Path | None = None) -> None:
             CREATE INDEX IF NOT EXISTS idx_incident_events_cnpj ON incident_events(cnpj);
             CREATE INDEX IF NOT EXISTS idx_incident_events_inc_cnpj ON incident_events(incident_id, cnpj);
             """
+        )
+        # Migracoes idempotentes para bancos existentes
+        _ensure_column(conn, "incidents", "last_screen_rle", "TEXT DEFAULT ''")
+        _ensure_column(conn, "incidents", "screen_token", "TEXT DEFAULT ''")
+        _ensure_column(conn, "incident_events", "screen_rle", "TEXT DEFAULT ''")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_incidents_screen_token ON incidents(screen_token) WHERE screen_token != ''"
         )
         conn.commit()
     finally:
@@ -318,7 +340,31 @@ def _decode_incident_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
                 d[col] = json.loads(d[col] or "[]")
             except Exception:
                 d[col] = []
+    for col in ("last_screen_rle", "screen_rle"):
+        if col in d and isinstance(d[col], str):
+            raw = d[col].strip()
+            if raw:
+                try:
+                    d[col] = json.loads(raw)
+                except Exception:
+                    d[col] = None
+            else:
+                d[col] = None
     return d
+
+
+def get_incident_by_screen_token(token: str, db_path: Path | None = None) -> dict[str, Any] | None:
+    if not token:
+        return None
+    conn = get_conn(db_path)
+    try:
+        row = conn.execute(
+            "SELECT id, status, proc_name, module, last_screen, last_screen_rle FROM incidents WHERE screen_token = ?",
+            (token,),
+        ).fetchone()
+        return _decode_incident_row(row)
+    finally:
+        conn.close()
 
 
 def get_incident_by_fingerprint(fingerprint: str, db_path: Path | None = None) -> dict[str, Any] | None:
@@ -364,9 +410,12 @@ def create_incident(
     screen: str,
     breadcrumbs: list[Any],
     stack: list[str],
+    screen_rle: dict[str, Any] | None = None,
+    screen_token: str = "",
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     now = utcnow_iso()
+    rle_json = json.dumps(screen_rle, ensure_ascii=False) if screen_rle else ""
     conn = get_conn(db_path)
     try:
         cur = conn.execute(
@@ -374,9 +423,9 @@ def create_incident(
             INSERT INTO incidents (
                 fingerprint, event_type, severity, module, proc_name, proc_line, proc_file,
                 subsystem, subcode, title, message, status, first_version, last_version,
-                occurrences, clients_count, last_cnpj, last_screen, last_breadcrumbs,
-                last_stack, first_seen_at, last_seen_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)
+                occurrences, clients_count, last_cnpj, last_screen, last_screen_rle, screen_token,
+                last_breadcrumbs, last_stack, first_seen_at, last_seen_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 fingerprint,
@@ -394,6 +443,8 @@ def create_incident(
                 version,
                 clean_cnpj(cnpj),
                 screen,
+                rle_json,
+                screen_token,
                 json.dumps(breadcrumbs, ensure_ascii=False),
                 json.dumps(stack, ensure_ascii=False),
                 now,
@@ -416,9 +467,12 @@ def update_incident_occurrence(
     stack: list[str],
     is_new_client: bool,
     cnpj: str = "",
+    screen_rle: dict[str, Any] | None = None,
+    screen_token: str = "",
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     now = utcnow_iso()
+    rle_json = json.dumps(screen_rle, ensure_ascii=False) if screen_rle else ""
     conn = get_conn(db_path)
     try:
         conn.execute(
@@ -430,6 +484,8 @@ def update_incident_occurrence(
                 message = COALESCE(NULLIF(?, ''), message),
                 last_cnpj = COALESCE(NULLIF(?, ''), last_cnpj),
                 last_screen = CASE WHEN ? != '' THEN ? ELSE last_screen END,
+                last_screen_rle = CASE WHEN ? = '[tela sensivel omitida]' THEN '' WHEN ? != '' THEN ? ELSE last_screen_rle END,
+                screen_token = CASE WHEN ? = '[tela sensivel omitida]' THEN '' WHEN screen_token = '' AND ? != '' THEN ? ELSE screen_token END,
                 last_breadcrumbs = ?,
                 last_stack = ?,
                 last_seen_at = ?
@@ -442,6 +498,12 @@ def update_incident_occurrence(
                 clean_cnpj(cnpj) if cnpj else "",
                 screen,
                 screen,
+                screen,
+                rle_json,
+                rle_json,
+                screen,
+                screen_token,
+                screen_token,
                 json.dumps(breadcrumbs, ensure_ascii=False),
                 json.dumps(stack, ensure_ascii=False),
                 now,
@@ -524,15 +586,17 @@ def record_incident_event(
 ) -> None:
     now = utcnow_iso()
     cnpj_clean = clean_cnpj(cnpj)
+    rle_obj = event.get("screen_rle")
+    rle_json = json.dumps(rle_obj, ensure_ascii=False) if rle_obj else ""
     conn = get_conn(db_path)
     try:
         conn.execute(
             """
             INSERT INTO incident_events (
                 incident_id, cnpj, melinux_version, melinux_build, filial, usuario,
-                ambiente, hostname, alias_ativo, operation, message, screen,
+                ambiente, hostname, alias_ativo, operation, message, screen, screen_rle,
                 breadcrumbs, stack, ip, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 incident_id,
@@ -547,6 +611,7 @@ def record_incident_event(
                 event.get("operation", ""),
                 event.get("message", ""),
                 event.get("screen", ""),
+                rle_json,
                 json.dumps(event.get("breadcrumbs") or [], ensure_ascii=False),
                 json.dumps(event.get("stack") or [], ensure_ascii=False),
                 event.get("ip", ""),

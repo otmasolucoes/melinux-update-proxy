@@ -3,11 +3,13 @@ from contextlib import asynccontextmanager
 import hashlib
 import logging
 import re
+import secrets
 from typing import Any
 
 import httpx
 
 from .config import settings
+from .screen_render import sanitize_screen_rle
 from .db import (
     create_incident,
     get_incident_by_fingerprint,
@@ -85,7 +87,7 @@ def sanitize_text(text: str | None) -> str:
     s = re.sub(r"github_pat_[A-Za-z0-9_]{8,}", "github_pat_***REDACTED***", s)
     s = re.sub(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._\-+/=]{6,}", r"\1 ***REDACTED***", s)
     s = re.sub(
-        r"""(?i)(["']?(?:senha|password|passwd|pwd|token|api_?key|client_?secret|secret|x-otma-key)["']?\s*[:=.]+\s*)(["']?)([^"',;\s}]{2,})\2""",
+        r"""(?i)(["']?(?:senha|password|passwd|pwd|token|api[_-]?key|client_?secret|secret|x-otma-key)["']?\s*\.*[:=]+\s*)(["']?)([^"',;\s}]+)\2?""",
         r"\1\2***REDACTED***\2",
         s,
     )
@@ -250,7 +252,22 @@ def format_issue_body(incident: dict[str, Any], event: dict[str, Any], client: d
                 lines.append(f"{i}. {sanitize_text(str(b))}")
 
     screen = sanitize_text(event.get("screen") or "")
-    if screen.strip():
+    screen_token = str(incident.get("screen_token") or "").strip()
+    has_rle = bool(incident.get("last_screen_rle") or event.get("screen_rle"))
+    if has_rle and screen_token and settings.is_https:
+        img_url = f"{settings.PUBLIC_URL}/api/v1/telemetry/screenshots/{screen_token}.png"
+        lines.extend(["", "### Tela PuTTY 80×25", f"![Tela PuTTY 80×25]({img_url})"])
+        if screen.strip():
+            lines.extend([
+                "",
+                "<details><summary>Texto 80×25 (pesquisável/copiável)</summary>",
+                "",
+                "```text",
+                _fence_safe(screen),
+                "```",
+                "</details>",
+            ])
+    elif screen.strip():
         lines.extend(["", "### Tela 80×25 no Momento do Erro", "```text", _fence_safe(screen), "```"])
 
     return "\n".join(lines) + "\n"
@@ -441,6 +458,8 @@ async def ingest_telemetry_event(
     hostname = str(payload.get("hostname") or "").strip()[:80]
     alias_ativo = str(payload.get("alias_ativo") or "").strip()[:20]
     screen = sanitize_text(str(payload.get("screen") or ""))[:4096]
+    screen_rle = sanitize_screen_rle(payload.get("screen_rle"), sanitize_text)
+    screen_token = secrets.token_urlsafe(24) if screen_rle else ""
 
     raw_crumbs = payload.get("breadcrumbs") or []
     breadcrumbs: list[dict[str, str]] = []
@@ -476,6 +495,7 @@ async def ingest_telemetry_event(
         "operation": operation,
         "message": message,
         "screen": screen,
+        "screen_rle": screen_rle,
         "breadcrumbs": breadcrumbs,
         "stack": stack,
         "ip": ip,
@@ -501,6 +521,8 @@ async def ingest_telemetry_event(
                 version=version,
                 cnpj=cnpj,
                 screen=screen,
+                screen_rle=screen_rle,
+                screen_token=screen_token,
                 breadcrumbs=breadcrumbs,
                 stack=stack,
             )
@@ -515,6 +537,8 @@ async def ingest_telemetry_event(
                 version=next_version,
                 message=message,
                 screen=screen,
+                screen_rle=screen_rle,
+                screen_token=screen_token,
                 breadcrumbs=breadcrumbs,
                 stack=stack,
                 is_new_client=is_new_client,

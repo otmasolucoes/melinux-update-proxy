@@ -2,6 +2,48 @@ import React, { useEffect, useRef, useState } from "react";
 
 const APP_BASE = window.location.pathname.replace(/\/index\.html$/, "").replace(/\/+$/, "");
 
+// Paleta ANSI padrao do PuTTY (manter sincronizada com backend/app/screen_render.py)
+const VGA_PALETTE = [
+  "#000000", "#0000BB", "#00BB00", "#00BBBB",
+  "#BB0000", "#BB00BB", "#BBBB00", "#BBBBBB",
+  "#555555", "#5555FF", "#55FF55", "#55FFFF",
+  "#FF5555", "#FF55FF", "#FFFF55", "#FFFFFF"
+];
+
+function PuttyScreen({ rle }) {
+  const lines = rle?.lines || [];
+  if (lines.length === 0) {
+    return <div className="bg-slate-950 border border-slate-700 rounded-lg p-3 text-xs text-slate-400">Captura colorida vazia.</div>;
+  }
+  return (
+    <div role="region" aria-label="Captura de tela do terminal PuTTY" className="rounded-lg overflow-hidden border border-slate-600 shadow-lg">
+      <div className="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-2 text-[11px] text-slate-300 font-mono">
+        <span className="w-2.5 h-2.5 rounded-full bg-rose-400 inline-block" />
+        <span className="w-2.5 h-2.5 rounded-full bg-amber-300 inline-block" />
+        <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block" />
+        <span className="ml-2">MeLinux — Terminal {rle?.cols || 80}×{rle?.rows || lines.length} (PuTTY)</span>
+      </div>
+      <div className="bg-[#0000BB] p-2 overflow-x-auto font-mono text-[12px] leading-[1.15] whitespace-pre select-text">
+        {lines.map((runs, rIdx) => (
+          <div key={rIdx} className="min-h-[1.15em]">
+            {(runs || []).map((run, cIdx) => {
+              const rawAttr = Number(run?.[0]);
+              const attr = Number.isFinite(rawAttr) ? (rawAttr & 0xff) : 7;
+              const fg = VGA_PALETTE[attr & 0x0f] || "#FFFFFF";
+              const bg = VGA_PALETTE[(attr >> 4) & 0x0f] || "#0000BB";
+              return (
+                <span key={cIdx} style={{ color: fg, backgroundColor: bg }}>
+                  {String(run?.[1] ?? "")}
+                </span>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function fmtCnpj(v = "") {
   const d = v.replace(/\D/g, "").slice(0, 14);
   if (d.length !== 14) return v;
@@ -41,6 +83,7 @@ export default function App() {
   const [selectedEvents, setSelectedEvents] = useState([]);
   const [incBusy, setIncBusy] = useState(false);
   const [fixedVerInput, setFixedVerInput] = useState("");
+  const [screenViewMode, setScreenViewMode] = useState("putty");
   const [toastType, setToastType] = useState("ok");
   const [search, setSearch] = useState("");
   const [toast, setToast] = useState("");
@@ -119,6 +162,7 @@ export default function App() {
       const d = await api(`/api/admin/incidents/${inc.id}`);
       setSelectedIncident(d.incident);
       setSelectedEvents(d.events || []);
+      setScreenViewMode(d.incident?.last_screen_rle ? "putty" : "text");
       setFixedVerInput(d.incident?.fixed_in_version || d.incident?.last_version || "");
     } catch (e) {
       handleApiError(e);
@@ -817,18 +861,57 @@ export default function App() {
                 <pre className="bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs text-rose-300 overflow-x-auto whitespace-pre-wrap">{selectedIncident.message}</pre>
               </div>
 
-              {selectedIncident.last_screen && (
+              {(selectedIncident.last_screen || selectedIncident.last_screen_rle) && (
                 <div className="space-y-1">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs font-semibold text-slate-300">Tela 80×25 no Momento do Erro</div>
                     {selectedIncident.last_screen !== "[tela sensivel omitida]" && (
-                      <button onClick={() => copyText(selectedIncident.last_screen, "Tela 80×25")} className="text-[11px] text-teal-400 hover:underline">Copiar tela</button>
+                      <div className="flex items-center gap-2">
+                        {selectedIncident.last_screen_rle && (
+                          <>
+                            {selectedIncident.last_screen && (
+                              <div className="inline-flex rounded border border-slate-600 overflow-hidden text-[11px]">
+                                <button
+                                  type="button"
+                                  aria-pressed={screenViewMode === "putty"}
+                                  onClick={() => setScreenViewMode("putty")}
+                                  className={`px-2 py-0.5 ${screenViewMode === "putty" ? "bg-teal-500 text-slate-950 font-semibold" : "bg-slate-800 text-slate-300 hover:bg-slate-700"}`}
+                                >
+                                  PuTTY
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-pressed={screenViewMode === "text"}
+                                  onClick={() => setScreenViewMode("text")}
+                                  className={`px-2 py-0.5 ${screenViewMode === "text" ? "bg-teal-500 text-slate-950 font-semibold" : "bg-slate-800 text-slate-300 hover:bg-slate-700"}`}
+                                >
+                                  Texto
+                                </button>
+                              </div>
+                            )}
+                            <a
+                              href={`${APP_BASE}/api/admin/incidents/${selectedIncident.id}/screenshot.png?download=1`}
+                              download={`incidente_${selectedIncident.id}_putty.png`}
+                              className="text-[11px] bg-slate-800 hover:bg-slate-700 border border-slate-600 px-2 py-0.5 rounded text-teal-300"
+                            >
+                              Baixar PNG
+                            </a>
+                          </>
+                        )}
+                        {selectedIncident.last_screen && (
+                          <button type="button" onClick={() => copyText(selectedIncident.last_screen, "Tela 80×25")} className="text-[11px] bg-slate-800 hover:bg-slate-700 border border-slate-600 px-2 py-0.5 rounded text-slate-200">
+                            Copiar texto
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                   {selectedIncident.last_screen === "[tela sensivel omitida]" ? (
                     <div className="bg-amber-950/40 border border-amber-800 rounded-lg p-3 text-xs text-amber-300">
                       Captura omitida automaticamente por conter tela sensível (senha/certificado/token).
                     </div>
+                  ) : screenViewMode === "putty" && selectedIncident.last_screen_rle ? (
+                    <PuttyScreen rle={selectedIncident.last_screen_rle} />
                   ) : (
                     <pre className="bg-black border border-slate-700 rounded-lg p-3 text-[11px] leading-[1.15] text-emerald-300 font-mono whitespace-pre overflow-x-auto">{selectedIncident.last_screen}</pre>
                   )}

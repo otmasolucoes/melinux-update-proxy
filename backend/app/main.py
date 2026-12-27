@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 import hmac
 import logging
 from pathlib import Path
+import re
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
@@ -24,6 +25,7 @@ from .db import (
     delete_client,
     get_client_by_cnpj,
     get_incident_by_id,
+    get_incident_by_screen_token,
     get_incident_stats,
     init_db,
     is_valid_cnpj,
@@ -39,6 +41,7 @@ from .db import (
 )
 from .github_proxy import clear_release_cache, ensure_asset_cached, fetch_latest_release, fetch_repo_content, prune_asset_cache
 from .receita import lookup_cnpj_receita
+from .screen_render import render_putty_png
 from .telemetry import ingest_telemetry_event, sync_incident_to_github
 
 logger = logging.getLogger("melinux_update_proxy")
@@ -131,6 +134,7 @@ class TelemetryEventRequest(BaseModel):
     hostname: str = Field(default="", max_length=120)
     alias_ativo: str = Field(default="", max_length=40)
     screen: str = Field(default="", max_length=8192)
+    screen_rle: dict[str, Any] | None = None
     breadcrumbs: list[Any] = Field(default_factory=list, max_length=30)
     stack: list[str] = Field(default_factory=list, max_length=40)
 
@@ -431,6 +435,36 @@ async def receive_telemetry_event(
     return await ingest_telemetry_event(client, body.model_dump(), ip=_client_ip(request))
 
 
+@app.get("/api/v1/telemetry/screenshots/{screen_token}.png")
+def get_public_screenshot_png(screen_token: str, request: Request):
+    """Serve PNG colorido da tela PuTTY por token opaco de 192 bits (usado pelo proxy camo do GitHub)."""
+    check_rate_limit("screenshot_public", _client_ip(request), 60, 60)
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{16,64}", screen_token):
+        raise HTTPException(status_code=404, detail="Not found")
+    inc = get_incident_by_screen_token(screen_token)
+    if (
+        not inc
+        or inc.get("status") == "ignored"
+        or inc.get("last_screen") == "[tela sensivel omitida]"
+        or not inc.get("last_screen_rle")
+    ):
+        raise HTTPException(status_code=404, detail="Not found")
+    title = f"MeLinux - {inc.get('proc_name') or 'Terminal'} ({inc.get('module') or 'core'})"
+    png_bytes = render_putty_png(inc["last_screen_rle"], title=title)
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "X-Robots-Tag": "noindex, nofollow",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Content-Disposition": 'inline; filename="screenshot.png"',
+        },
+    )
+
+
 # ── Painel Admin API ─────────────────────────────────────────────────────────
 
 @app.post("/api/admin/login")
@@ -611,6 +645,28 @@ async def admin_sync_incident_issue(incident_id: int, _user: str = Depends(requi
         raise HTTPException(status_code=404, detail=str(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/admin/incidents/{incident_id}/screenshot.png")
+def admin_incident_screenshot_png(incident_id: int, download: bool = False, _user: str = Depends(require_admin)):
+    inc = get_incident_by_id(incident_id)
+    if not inc or inc.get("last_screen") == "[tela sensivel omitida]" or not inc.get("last_screen_rle"):
+        raise HTTPException(status_code=404, detail="Captura colorida nao disponivel para este incidente.")
+    title = f"MeLinux - {inc.get('proc_name') or 'Terminal'} ({inc.get('module') or 'core'})"
+    png_bytes = render_putty_png(inc["last_screen_rle"], title=title)
+    disp = "attachment" if download else "inline"
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={
+            "Content-Disposition": f'{disp}; filename="incidente_{incident_id}_putty.png"',
+            "Cache-Control": "private, max-age=300",
+            "X-Robots-Tag": "noindex, nofollow",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )
 
 
 # ── Frontend SPA React (build estatico em /app/static) ───────────────────────

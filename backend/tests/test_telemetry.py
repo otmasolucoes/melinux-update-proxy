@@ -276,3 +276,84 @@ def test_telemetry_rate_limit(tmp_path, monkeypatch):
     assert client.post("/api/v1/telemetry/events", json=_make_payload(), headers={"X-Otma-Key": key1}).status_code == 200
     assert client.post("/api/v1/telemetry/events", json=_make_payload(), headers={"X-Otma-Key": key1}).status_code == 200
     assert client.post("/api/v1/telemetry/events", json=_make_payload(), headers={"X-Otma-Key": key1}).status_code == 429
+
+
+def test_putty_screen_sanitize_render_and_endpoints(tmp_path, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from app import screen_render
+
+    key1, _ = setup_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(settings, "PUBLIC_URL", "https://updates.otma.example")
+    gh = {"created": [], "comments": [], "reopened": [], "issues": {}}
+    _install_github_mock(monkeypatch, gh)
+
+    # 1. Redacao cross-run, zero-width, falso-positivo ponto ('.'), run[1]=None e corte Anti-DoS em cols
+    raw_rle = {
+        "rows": 5,
+        "cols": 40,
+        "lines": [
+            [[31, "MeLinux 8.1.1 - FILIAL TESTE".ljust(40)]],
+            [[48, "Senha: "], [31, "Segredo99".ljust(33)]],
+            [[79, "ERRO: Rejeicao SEFAZ 539".ljust(40)]],
+            [[31, "Senha. Digite novamente".ljust(40)]],
+            [[31, "to\u200bken: abc123".ljust(40)], [31, None], [31, "X" * 500]],
+        ],
+    }
+    clean_rle = screen_render.sanitize_screen_rle(raw_rle, telemetry.sanitize_text)
+    assert clean_rle is not None
+    assert "Segredo99" not in str(clean_rle)
+    assert "abc123" not in str(clean_rle)
+    assert "None" not in str(clean_rle)
+    assert "Senha. Digite novamente" in str(clean_rle)
+    assert sum(len(t) for _, t in clean_rle["lines"][4]) <= 40
+
+    # 2. Render PNG valido com verificacao real de pixels VGA (azul #0000BB e vermelho #BB0000)
+    png_bytes = screen_render.render_putty_png(clean_rle, title="MeLinux - Teste")
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    img = Image.open(BytesIO(png_bytes))
+    pixels = list(img.getdata())
+    assert (0, 0, 187) in pixels, "Fundo azul PuTTY (#0000BB) ausente no PNG"
+    assert (187, 0, 0) in pixels, "Fundo vermelho PuTTY (#BB0000) ausente no PNG"
+
+    # 3. Fluxo ponta a ponta: payload com screen_rle -> Issue com imagem PNG HTTPS + <details> texto
+    client = TestClient(main.app, base_url="https://testserver")
+    r = client.post("/api/v1/telemetry/events", json=_make_payload(screen_rle=raw_rle), headers={"X-Otma-Key": key1})
+    assert r.status_code == 200
+    assert r.json()["action"] == "created"
+    inc_id = r.json()["incident_id"]
+    issue_body = gh["created"][0]["body"]
+    assert "![Tela PuTTY 80×25](https://updates.otma.example/api/v1/telemetry/screenshots/" in issue_body
+    assert "<details><summary>Texto 80×25" in issue_body
+
+    # 4. Endpoint publico por token opaco + headers de seguranca + 404 para invalido
+    inc = db.get_incident_by_id(inc_id)
+    tok = inc["screen_token"]
+    assert len(tok) >= 24
+    r_pub = client.get(f"/api/v1/telemetry/screenshots/{tok}.png")
+    assert r_pub.status_code == 200
+    assert r_pub.headers["content-type"] == "image/png"
+    assert "noindex" in r_pub.headers.get("x-robots-tag", "")
+    assert r_pub.headers.get("x-content-type-options") == "nosniff"
+    assert r_pub.headers.get("referrer-policy") == "no-referrer"
+    assert r_pub.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert client.get("/api/v1/telemetry/screenshots/token_invalido_123456.png").status_code == 404
+
+    # 5. Endpoint admin exige autenticacao (401 sem login, 200 logado, download=1 -> attachment)
+    assert client.get(f"/api/admin/incidents/{inc_id}/screenshot.png").status_code == 401
+    assert client.post("/api/admin/login", json={"username": "admin", "password": "senha-forte-teste"}).status_code == 200
+    r_adm = client.get(f"/api/admin/incidents/{inc_id}/screenshot.png?download=1")
+    assert r_adm.status_code == 200
+    assert r_adm.headers["content-type"] == "image/png"
+    assert "attachment" in r_adm.headers.get("content-disposition", "")
+
+    # 6. Quando chega ocorrencia sensivel, limpa last_screen_rle/screen_token e bloqueia PNG
+    r_sens = client.post(
+        "/api/v1/telemetry/events",
+        json=_make_payload(screen="[tela sensivel omitida]", screen_rle=None),
+        headers={"X-Otma-Key": key1},
+    )
+    assert r_sens.status_code == 200
+    assert client.get(f"/api/v1/telemetry/screenshots/{tok}.png").status_code == 404
+    assert client.get(f"/api/admin/incidents/{inc_id}/screenshot.png").status_code == 404
+

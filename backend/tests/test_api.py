@@ -358,3 +358,31 @@ def test_spa_path_traversal_blocked(tmp_path):
     with pytest.raises(HTTPException) as exc:
         main.resolve_spa_file(static_dir, "../secret.txt")
     assert exc.value.status_code == 404
+
+
+def test_credentials_ftp_requires_active_client_and_returns_env(monkeypatch, tmp_path):
+    monkeypatch.setattr(main.settings, "DATA_DIR", tmp_path)
+    db.init_db()
+    client_row = db.upsert_client(cnpj="11222333000181", razao_social="TESTE FTP LTDA", ativo=True)
+    headers = {"X-Otma-Key": client_row["api_key"], "X-Melinux-CNPJ": client_row["cnpj"]}
+
+    with TestClient(main.app) as tc:
+        # 1. Sem credenciais de cliente -> 401
+        r_unauth = tc.get("/api/v1/credentials/ftp")
+        assert r_unauth.status_code == 401
+
+        # 2. Cliente ativo, mas FTP nao configurado na VPS -> 503
+        monkeypatch.setattr(main.settings, "MELINUX_FTP_USER", "")
+        monkeypatch.setattr(main.settings, "MELINUX_FTP_PASS", "")
+        r_503 = tc.get("/api/v1/credentials/ftp", headers=headers)
+        assert r_503.status_code == 503
+
+        # 3. Cliente ativo + FTP configurado na VPS -> 200 com credenciais
+        monkeypatch.setattr(main.settings, "MELINUX_FTP_USER", "ftp_otma_user")
+        monkeypatch.setattr(main.settings, "MELINUX_FTP_PASS", "ftp_otma_secret")
+        r_ok = tc.get("/api/v1/credentials/ftp", headers=headers)
+        assert r_ok.status_code == 200
+        body = r_ok.json()
+        assert body["ok"] is True
+        assert body["ftp_user"] == "ftp_otma_user"
+        assert body["ftp_pass"] == "ftp_otma_secret"

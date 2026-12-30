@@ -416,6 +416,26 @@ async def proxy_repo_contents(
     return Response(content=content, media_type=ctype)
 
 
+# ── Provisionamento Seguro de Credenciais FTP (Clientes Ativos) ─────────────
+
+@app.get("/api/v1/credentials/ftp")
+async def get_ftp_credentials(
+    request: Request,
+    client: dict[str, Any] = Depends(require_active_client),
+):
+    if not settings.MELINUX_FTP_USER or not settings.MELINUX_FTP_PASS:
+        raise HTTPException(
+            status_code=503,
+            detail="Credenciais FTP nao configuradas no servidor Proxy Otma.",
+        )
+    record_access(client["cnpj"], "melinux", "credentials_ftp", ip=_client_ip(request))
+    return {
+        "ok": True,
+        "ftp_user": settings.MELINUX_FTP_USER,
+        "ftp_pass": settings.MELINUX_FTP_PASS,
+    }
+
+
 # ── Telemetria Proativa & GitHub Issues ──────────────────────────────────────
 
 @app.post("/api/v1/telemetry/events")

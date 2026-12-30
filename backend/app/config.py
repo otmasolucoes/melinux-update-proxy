@@ -18,6 +18,8 @@ class Settings:
     GITHUB_ISSUES_TOKEN: str = os.getenv("GITHUB_ISSUES_TOKEN", "").strip()
     GITHUB_ISSUES_REPO: str = os.getenv("GITHUB_ISSUES_REPO", "melinux").strip()
     GITHUB_ORG: str = os.getenv("GITHUB_ORG", "otmasolucoes").strip()
+    MELINUX_FTP_USER: str = os.getenv("MELINUX_FTP_USER", "").strip()
+    MELINUX_FTP_PASS: str = os.getenv("MELINUX_FTP_PASS", "").strip()
     ALLOWED_REPOS: set[str] = {
         r.strip()
         for r in os.getenv("ALLOWED_REPOS", "melinux,melinux-print,melinux-updates").split(",")

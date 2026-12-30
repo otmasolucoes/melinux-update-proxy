@@ -454,3 +454,13 @@ def test_user_report_flow_and_labels(tmp_path, monkeypatch):
     assert "user-report" in c2["labels"]
 
 
+def test_fix_mojibake_double_utf8_sefaz():
+    bad = "Status: 519: RejeiÃ§Ã£o: CFOP invÃ¡lido para operaÃ§Ã£o"
+    assert telemetry.sanitize_text(bad) == "Status: 519: Rejeição: CFOP inválido para operação"
+    mixed = "Operação OK + RejeiÃ§Ã£o: CFOP invÃ¡lido"
+    assert telemetry.sanitize_text(mixed) == "Operação OK + Rejeição: CFOP inválido"
+    clean = "Rejeição: CFOP inválido para operação"
+    assert telemetry.sanitize_text(clean) == clean
+
+
+

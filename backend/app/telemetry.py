@@ -77,11 +77,29 @@ def _fence_safe(text: str) -> str:
     return (text or "").replace("```", "` ` `")
 
 
+def fix_mojibake(text: str) -> str:
+    """Reverte double-encoding UTF-8 tipico de strings UTF-8 da SEFAZ re-encodadas como ISO-8859-1 (ex.: RejeiÃ§Ã£o -> Rejeição)."""
+    if not text or not any(m in text for m in ("Ã", "Â")):
+        return text
+    try:
+        fixed = text.encode("latin-1").decode("utf-8")
+        return fixed
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        # Fallback por token para strings mistas (parte UTF-8 limpa + parte double-encoded)
+        def _fix_tok(match: re.Match[str]) -> str:
+            tok = match.group(0)
+            try:
+                return tok.encode("latin-1").decode("utf-8")
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                return tok
+        return re.sub(r"\S*(?:Ã|Â)\S*", _fix_tok, text)
+
+
 def sanitize_text(text: str | None) -> str:
     """Remove/mascara tokens, chaves de API e senhas (incluindo JSON/aspas) antes de persistir ou enviar ao GitHub."""
     if not text:
         return ""
-    s = str(text)
+    s = fix_mojibake(str(text))
     s = re.sub(r"otma_[A-Za-z0-9_\-]{8,}", "otma_***REDACTED***", s)
     s = re.sub(r"gh[opusr]_[A-Za-z0-9_]{8,}", "gh_***REDACTED***", s)
     s = re.sub(r"github_pat_[A-Za-z0-9_]{8,}", "github_pat_***REDACTED***", s)
